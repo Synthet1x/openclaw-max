@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.2.2] - 2026-12-06
+
+### Fixed
+- **Block-stream previews no longer duplicate the answer.** Newer cores
+  deliver each streamed block through `deliver()` with `kind: "block"` (and
+  often `textMode: "delta"`). The channel treated every payload as a finished
+  answer: the first block stayed frozen in its message, and each following
+  block opened a new message, so long answers arrived as 2–3 near-identical
+  copies. `deliver()` now receives the dispatcher's runtime info, appends block
+  previews (delta or cumulative) to the live draft, and finalizes exactly once
+  on `kind: "final"`. Typing stays active through preview frames.
+
+---
+
 ## [1.2.1] - 2026-11-24
 
 ### Security

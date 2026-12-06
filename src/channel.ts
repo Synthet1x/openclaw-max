@@ -212,7 +212,10 @@ export function createStreamingDeliver(
   onToolProgress: (text: string) => Promise<void>;
   onPlanUpdate: (payload: { steps?: CorePlanStep[]; title?: string }) => Promise<void>;
   startDraft: () => Promise<void>;
-  deliver: (payload: { text?: string; body?: string }) => Promise<void>;
+  deliver: (
+    payload: { text?: string; body?: string; textMode?: "delta"; replace?: boolean },
+    info?: { kind?: "tool" | "block" | "final" },
+  ) => Promise<void>;
 } {
   let messageId: string | null = null;
   /** Guards the start draft so repeated onReplyStart keepalives create it once. */
@@ -649,12 +652,44 @@ export function createStreamingDeliver(
     await throttledEdit(streamBody(accumulated));
   }
 
-  async function deliver(payload: any) {
-    stopTyping();
+  async function deliver(payload: any, info?: { kind?: "tool" | "block" | "final" }) {
     if (pendingEdit) {
       clearTimeout(pendingEdit);
       pendingEdit = null;
     }
+
+    // Block previews are streaming frames, not the finished answer. Older core
+    // builds only sent `deliver` once, at the end of the turn, so treating every
+    // payload as final was harmless. Current cores deliver each block with
+    // kind="block" (and often textMode="delta"); finalizing each one left the
+    // previous message frozen and opened a new one, producing 2–3 copies of the
+    // same answer in the chat. Preview frames now edit the live draft in place
+    // and never flip `answerDelivered`.
+    if (info?.kind === "block") {
+      const chunk = payload?.text ?? payload?.body ?? "";
+      if (!chunk) return;
+      const next =
+        payload?.textMode === "delta" && !chunk.startsWith(accumulated)
+          ? `${accumulated}${chunk}`
+          : chunk;
+      accumulated = next;
+      answerStarted = true;
+      capturePlan(next, payload?.replace === true);
+      if (!messageId) {
+        if (!creationPromise) {
+          creationPromise = (async () => {
+            const mid = await openDraft(streamBody(accumulated));
+            log?.info?.(`[openclaw-max] Streaming started mid=${mid}`);
+          })();
+        }
+        await creationPromise;
+        return;
+      }
+      await throttledEdit(streamBody(accumulated));
+      return;
+    }
+
+    stopTyping();
     const finalText = payload?.text ?? payload?.body ?? accumulated;
     if (!finalText) return;
 
