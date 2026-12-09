@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.2.4] - 2026-12-09
+
+### Fixed
+- **Answers duplicated themselves.** After a full frame had already been
+  accumulated, the core could send the same answer again with a slightly
+  different tail (code fence, trailing spaces). The chunk was not a literal
+  prefix, so 1.2.3 appended it and the answer appeared twice. Chunk merging now
+  compares normalized text (whitespace collapsed) and treats a large shared
+  prefix (>=80 chars and >=60% of the shorter text) as the same frame, keeping
+  the longer copy. `isNewAnswerBlock()` uses the same rule so a re-projection is
+  not mistaken for a second answer.
+
 ## [1.2.3] - 2026-12-09
 
 ### Fixed

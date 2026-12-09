@@ -93,10 +93,36 @@ export function mergeAnswerChunk(acc: string, chunk: string, isDelta = false): s
   if (chunk === acc) return acc;
   if (chunk.startsWith(acc)) return chunk; // growth: full frame
   if (acc.startsWith(chunk)) return acc; // stale/shorter replay: keep the longer text
+
+  // Whitespace differs between frames (the core drops/keeps the paragraph break
+  // depending on the frame), so compare normalized text before deciding that a
+  // chunk is a separate piece of the answer.
+  const na = normalizeForCompare(acc);
+  const nc = normalizeForCompare(chunk);
+  if (!nc) return acc;
+  if (na === nc) return acc.length >= chunk.length ? acc : chunk;
+  if (na.startsWith(nc)) return acc;
+  if (nc.startsWith(na)) return chunk.length >= acc.length ? chunk : acc;
+
+  // A large shared prefix means this is the same answer re-projected with a
+  // slightly different tail (code fence, trailing spaces). Treat it as a frame,
+  // not as an extra piece — otherwise the answer is appended to itself.
+  const minLen = Math.min(na.length, nc.length);
+  let same = 0;
+  while (same < minLen && na[same] === nc[same]) same += 1;
+  if (same >= Math.max(80, Math.floor(minLen * 0.6))) {
+    return chunk.length >= acc.length ? chunk : acc;
+  }
+
   // A separate piece of the same answer: restore the paragraph break the core
   // dropped, unless one side already carries a newline.
   const sep = acc.endsWith("\n") || chunk.startsWith("\n") ? "" : "\n\n";
   return acc + sep + chunk;
+}
+
+/** Collapse whitespace so two projections of the same text compare equal. */
+export function normalizeForCompare(text: string): string {
+  return (text || "").replace(/\s+/g, " ").trim();
 }
 
 const MaxAccountSchema = z
@@ -524,6 +550,15 @@ export function createStreamingDeliver(
     if (!cand || !prev) return false;
     // A growth of the current answer, or a shorter re-projection of it.
     if (cand.startsWith(prev) || prev.startsWith(cand)) return false;
+    // Whitespace-only differences are the same answer, not a new block.
+    const np = normalizeForCompare(prev);
+    const nc = normalizeForCompare(cand);
+    if (np === nc || np.startsWith(nc) || nc.startsWith(np)) return false;
+    // A large shared prefix is the same answer re-projected, not a new block.
+    const minLen = Math.min(np.length, nc.length);
+    let same = 0;
+    while (same < minLen && np[same] === nc[same]) same += 1;
+    if (same >= Math.max(80, Math.floor(minLen * 0.6))) return false;
     return true;
   }
 
