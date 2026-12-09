@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.2.3] - 2026-12-09
+
+### Fixed
+- **Long answers lost everything except the last paragraph.** The core splits a
+  long reply into pieces and delivers each piece as `kind: "block"` without
+  `textMode: "delta"`; each piece is *not* a prefix of what was already
+  accumulated. The channel treated such a piece as a full frame and replaced the
+  accumulated answer with it, so only the final piece survived. Chunks are now
+  folded with `mergeAnswerChunk()`: growth replaces, shorter replays are ignored,
+  and a separate piece is appended (restoring the paragraph break the core drops).
+- **Stale answer text leaked across turns.** `startDraft()` now clears the
+  accumulated answer, so the first block of a new reply is no longer compared
+  against the previous answer.
+
+### Added
+- `MAX_DELIVER_DEBUG=1` logs every streaming chunk and the final delivery
+  decision (`kind`, `textMode`, lengths, prefix match, buried/seq state, draft
+  deletion result) for diagnosing channel-side text loss.
+
 ## [1.2.2] - 2026-12-06
 
 ### Fixed

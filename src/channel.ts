@@ -75,6 +75,30 @@ export function inboundSeqFor(accountId: string, chatId: string): number {
   return inboundSeqByChat.get(`${accountId}:${chatId}`) ?? 0;
 }
 
+/**
+ * Fold one streamed chunk into the answer accumulated so far.
+ *
+ * The core can deliver the same reply in three shapes:
+ *   - a growing full frame (chunk starts with what we already have);
+ *   - a shorter re-project of it (we already have more);
+ *   - a separate piece of the same answer (long replies are split by paragraph,
+ *     and the blank line between pieces is dropped).
+ * Older code treated the third shape as a full frame and replaced everything,
+ * which is exactly how a long answer ended up as only its last paragraph.
+ * Exported for unit tests.
+ */
+export function mergeAnswerChunk(acc: string, chunk: string, isDelta = false): string {
+  if (!acc) return chunk;
+  if (isDelta) return acc + chunk;
+  if (chunk === acc) return acc;
+  if (chunk.startsWith(acc)) return chunk; // growth: full frame
+  if (acc.startsWith(chunk)) return acc; // stale/shorter replay: keep the longer text
+  // A separate piece of the same answer: restore the paragraph break the core
+  // dropped, unless one side already carries a newline.
+  const sep = acc.endsWith("\n") || chunk.startsWith("\n") ? "" : "\n\n";
+  return acc + sep + chunk;
+}
+
 const MaxAccountSchema = z
   .object({
     token: z.string().optional().describe("MAX Bot API token (from business.max.ru)"),
@@ -420,6 +444,12 @@ export function createStreamingDeliver(
     if (!progressEnabled || startDraftDone) return;
     if (messageId || creationPromise) return;
     startDraftDone = true;
+    // A new turn starts with no answer text. Stale text from the previous
+    // answer would make the first block of this reply look like a mid-answer
+    // chunk and get merged into the old text (or overwrite it).
+    accumulated = "";
+    answerStarted = false;
+    answerDelivered = false;
     const attempt = (async () => {
       const mid = await openDraft(renderProgress());
       if (mid) {
@@ -625,6 +655,11 @@ export function createStreamingDeliver(
 
   async function onPartialToken(text: string, isReplace = false) {
     if (!text) return;
+    if (process.env.MAX_DELIVER_DEBUG) {
+      log?.info?.(
+        `[openclaw-max][dbg] partial replace=${isReplace} len=${text.length} accLen=${accumulated.length} startsWithAcc=${text.startsWith(accumulated)} head=${JSON.stringify(text.slice(0, 60))} tail=${JSON.stringify(text.slice(-60))} msgId=${messageId ?? "-"}`,
+      );
+    }
     // A steered follow-up starts a fresh answer block: give it its own message
     // instead of overwriting the previous answer in the same draft.
     if (answerDelivered || isNewAnswerBlock(text, isReplace)) {
@@ -658,6 +693,13 @@ export function createStreamingDeliver(
       pendingEdit = null;
     }
 
+    if (process.env.MAX_DELIVER_DEBUG) {
+      const dbgText = payload?.text ?? payload?.body ?? "";
+      log?.info?.(
+        `[openclaw-max][dbg] deliver kind=${info?.kind ?? "final"} textMode=${payload?.textMode ?? "-"} replace=${payload?.replace === true} len=${dbgText.length} accLen=${accumulated.length} startsWithAcc=${dbgText.startsWith(accumulated)} head=${JSON.stringify(dbgText.slice(0, 60))} tail=${JSON.stringify(dbgText.slice(-60))} msgId=${messageId ?? "-"} delivered=${answerDelivered}`,
+      );
+    }
+
     // Block previews are streaming frames, not the finished answer. Older core
     // builds only sent `deliver` once, at the end of the turn, so treating every
     // payload as final was harmless. Current cores deliver each block with
@@ -668,10 +710,7 @@ export function createStreamingDeliver(
     if (info?.kind === "block") {
       const chunk = payload?.text ?? payload?.body ?? "";
       if (!chunk) return;
-      const next =
-        payload?.textMode === "delta" && !chunk.startsWith(accumulated)
-          ? `${accumulated}${chunk}`
-          : chunk;
+      const next = mergeAnswerChunk(accumulated, chunk, payload?.textMode === "delta");
       accumulated = next;
       answerStarted = true;
       capturePlan(next, payload?.replace === true);
@@ -723,10 +762,20 @@ export function createStreamingDeliver(
       // re-send the final at the bottom. If deletion fails, edit in place —
       // a buried answer beats a lost or duplicated one.
       let sentFresh = false;
-      if (draftIsBuried()) {
+      const buried = draftIsBuried();
+      if (process.env.MAX_DELIVER_DEBUG) {
+        log?.info?.(
+          `[openclaw-max][dbg] final branch: buried=${buried} seq=${inboundSeqFor(account.accountId, chatId)} seqAtDraft=${inboundSeqAtDraft} msgId=${messageId} finalLen=${finalBody.length} accLen=${accumulated.length} finalStartsWithAcc=${finalBody.startsWith(accumulated)}`,
+        );
+      }
+      if (buried) {
         const oldId = messageId;
         messageId = null; // detach first: no late edit may resurrect the mid
-        if (await deleteMessage(account.token, oldId)) {
+        const deleted = await deleteMessage(account.token, oldId);
+        if (process.env.MAX_DELIVER_DEBUG) {
+          log?.info?.(`[openclaw-max][dbg] final: delete draft mid=${oldId} ok=${deleted}`);
+        }
+        if (deleted) {
           sentFresh = true;
         } else {
           messageId = oldId; // deletion failed → fall back to editing in place
@@ -739,6 +788,9 @@ export function createStreamingDeliver(
         await editMessage(account.token, messageId, renderTaskList(finalBody), keyboardButtons ? [toInlineKeyboardAttachment(keyboardButtons)] : undefined);
       }
     } else {
+      if (process.env.MAX_DELIVER_DEBUG) {
+        log?.info?.(`[openclaw-max][dbg] final branch: no draft, sending fresh (finalLen=${finalBody.length})`);
+      }
       await sendFinalFresh(finalBody, keyboardButtons);
     }
 
