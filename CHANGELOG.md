@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.2.5] - 2026-12-09
+
+### Fixed
+- **Trailing "…" after the answer.** Streaming frames appended a " …" working
+  marker to the draft body. The core does not always send a `kind: "final"` frame
+  on this channel, so the marker was never stripped and stayed in the delivered
+  message. Frames now carry the answer text only (typing activity still shows the
+  bot is working), and `onSettled` seals the draft with the clean text without
+  resetting state, so a late final can still edit the same message.
+
 ## [1.2.4] - 2026-12-09
 
 ### Fixed

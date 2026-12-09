@@ -262,6 +262,7 @@ export function createStreamingDeliver(
   onToolProgress: (text: string) => Promise<void>;
   onPlanUpdate: (payload: { steps?: CorePlanStep[]; title?: string }) => Promise<void>;
   startDraft: () => Promise<void>;
+  sealDraft: () => Promise<void>;
   deliver: (
     payload: { text?: string; body?: string; textMode?: "delta"; replace?: boolean },
     info?: { kind?: "tool" | "block" | "final" },
@@ -577,6 +578,15 @@ export function createStreamingDeliver(
   }
 
   /** Close the current draft message and forget it, so the next answer opens a new one. */
+  async function sealDraft(): Promise<void> {
+    if (!messageId || !accumulated || answerDelivered) return;
+    if (pendingEdit) {
+      clearTimeout(pendingEdit);
+      pendingEdit = null;
+    }
+    await editMessage(account.token, messageId, renderTaskList(accumulated)).catch(() => {});
+  }
+
   async function finalizeCurrentDraft(): Promise<void> {
     if (pendingEdit) {
       clearTimeout(pendingEdit);
@@ -684,8 +694,11 @@ export function createStreamingDeliver(
    * verbatim.
    */
   function streamBody(text: string): string {
-    if (animator && animator.size >= 2) return `${substitutePlan(text, animator)} …`;
-    return `${text} …`;
+    // No trailing "…" here: the core does not always send a final frame for this
+    // channel, so a draft that is never finalized would keep the ellipsis in the
+    // delivered message. Typing activity already shows that the bot is working.
+    if (animator && animator.size >= 2) return substitutePlan(text, animator);
+    return text;
   }
 
   async function onPartialToken(text: string, isReplace = false) {
@@ -837,7 +850,7 @@ export function createStreamingDeliver(
     answerDelivered = true;
   }
 
-  return { onPartialToken, onToolProgress, onPlanUpdate, startDraft, deliver };
+  return { onPartialToken, onToolProgress, onPlanUpdate, startDraft, deliver, sealDraft };
 }
 
 /**
@@ -919,7 +932,7 @@ async function deliverMessage(
   // Disable per account with `progress: false`.
   const progressEnabled = (account as any).progress !== false;
 
-  const { onPartialToken, onToolProgress, onPlanUpdate, startDraft, deliver } = createStreamingDeliver(
+  const { onPartialToken, onToolProgress, onPlanUpdate, startDraft, deliver, sealDraft } = createStreamingDeliver(
     account,
     chatId,
     dialogChatId,
@@ -951,6 +964,10 @@ async function deliverMessage(
     },
     onSettled: () => {
       log?.info?.(`[openclaw-max] Turn settled for ${senderName}`);
+      // The core does not always send a final frame on this channel: the turn
+      // can settle with the answer still living in the streamed draft. Seal the
+      // draft text here (no state reset) so a late final can still edit it.
+      void sealDraft();
     },
   };
 
