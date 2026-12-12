@@ -90,9 +90,15 @@ export function inboundSeqFor(accountId: string, chatId: string): number {
 export function mergeAnswerChunk(acc: string, chunk: string, isDelta = false): string {
   if (!acc) return chunk;
   if (isDelta) return acc + chunk;
+  if (!chunk) return acc;
   if (chunk === acc) return acc;
   if (chunk.startsWith(acc)) return chunk; // growth: full frame
   if (acc.startsWith(chunk)) return acc; // stale/shorter replay: keep the longer text
+
+  // If chunk is already wholly contained inside acc (e.g. core delivers block
+  // slices after onPartialToken already streamed the full answer, such as
+  // paragraph 2/3 of the same reply), keep acc without duplicating the tail.
+  if (acc.includes(chunk)) return acc;
 
   // Whitespace differs between frames (the core drops/keeps the paragraph break
   // depending on the frame), so compare normalized text before deciding that a
@@ -103,6 +109,8 @@ export function mergeAnswerChunk(acc: string, chunk: string, isDelta = false): s
   if (na === nc) return acc.length >= chunk.length ? acc : chunk;
   if (na.startsWith(nc)) return acc;
   if (nc.startsWith(na)) return chunk.length >= acc.length ? chunk : acc;
+  if (nc.length >= 24 && na.includes(nc)) return acc;
+  if (na.length >= 24 && nc.includes(na)) return chunk;
 
   // A large shared prefix means this is the same answer re-projected with a
   // slightly different tail (code fence, trailing spaces). Treat it as a frame,
@@ -110,8 +118,17 @@ export function mergeAnswerChunk(acc: string, chunk: string, isDelta = false): s
   const minLen = Math.min(na.length, nc.length);
   let same = 0;
   while (same < minLen && na[same] === nc[same]) same += 1;
-  if (same >= Math.max(80, Math.floor(minLen * 0.6))) {
+  if (same >= Math.max(24, Math.floor(minLen * 0.6))) {
     return chunk.length >= acc.length ? chunk : acc;
+  }
+
+  // Partial suffix-prefix overlap (e.g. chunk overlaps with the tail of acc
+  // and extends slightly beyond it): append only the unseen suffix.
+  const maxOverlap = Math.min(acc.length, chunk.length);
+  for (let k = maxOverlap; k >= 24; k -= 1) {
+    if (acc.endsWith(chunk.slice(0, k))) {
+      return acc + chunk.slice(k);
+    }
   }
 
   // A separate piece of the same answer: restore the paragraph break the core
@@ -715,7 +732,7 @@ export function createStreamingDeliver(
     }
     if (!answerStarted) segmentHadTool = false;
     answerStarted = true;
-    accumulated = text;
+    accumulated = isReplace ? text : mergeAnswerChunk(accumulated, text, false);
 
     // Capture the plan the first time the model narrates one, so every later
     // frame can animate the same checklist instead of showing raw tool noise.

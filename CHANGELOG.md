@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.2.6] - 2026-12-12
+
+### Fixed
+- **Trailing-block duplication in long/multi-paragraph replies.** When
+  `onPartialToken()` already streamed the full reply into `accumulated` and the
+  core then delivered trailing paragraph slices via `deliver(kind="block")`,
+  `mergeAnswerChunk()` only checked `startsWith`, so mid/tail slices (already
+  present inside `accumulated`) were appended a second time at the end of the
+  message. Added raw and normalized `includes()` containment checks,
+  suffix-prefix overlap merging, and a 24-char prefix threshold for short
+  re-projections. `onPartialToken()` now also merges via `mergeAnswerChunk()`
+  when `replace=false`. Added `test/merge-chunk.test.mjs`.
+
 ## [1.2.5] - 2026-12-09
 
 ### Fixed
